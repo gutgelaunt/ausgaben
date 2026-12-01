@@ -341,14 +341,15 @@ function debtSim(d){
   const total=+d.total||0, rate=+d.rate||0, z=(+d.interest||0)/1200, now=ym(today());
   const start = d.start || now;
   const extras={}, borrows={}, mOf=x=>ym(x.date)<start?start:ym(x.date);
-  EXP.filter(e=>e.debtId===d.id).forEach(e=>{ const m=mOf(e); extras[m]=(extras[m]||0)+e.amount; });
-  INC.filter(e=>e.debtId===d.id).forEach(e=>{ const m=mOf(e); borrows[m]=(borrows[m]||0)+e.amount; });
+  const td=today(); // nur was bis heute passiert ist, zählt im Stand
+  EXP.filter(e=>e.debtId===d.id && e.date<=td).forEach(e=>{ const m=mOf(e); extras[m]=(extras[m]||0)+e.amount; });
+  INC.filter(e=>e.debtId===d.id && e.date<=td).forEach(e=>{ const m=mOf(e); borrows[m]=(borrows[m]||0)+e.amount; });
   let bal=total, interest=0, extra=0, borrowed=0; const rates={}, hist=[];
   const n=Math.max(0,mDiff(start,now));
   for(let k=0;k<=n;k++){
     const m=addM(start,k), b0=bal;
     const br=borrows[m]||0; bal+=br; borrowed+=br;
-    let rp=0; if(rate && bal>0.005 && (!d.rateStart || m>=d.rateStart)){ rp=Math.min(rate,bal); rates[m]=rp; bal-=rp; }
+    let rp=0; if(rate && bal>0.005 && (!d.rateStart || m>=d.rateStart)){ const due = m<now || !d.day || +td.slice(8,10)>=+d.day; rates[m]=Math.min(rate,bal); if(due){ rp=rates[m]; bal-=rp; } }
     const ex=extras[m]||0; bal-=ex; extra+=ex;
     let zi=0; if(k<n && bal>0.005 && z){ zi=bal*z; bal+=zi; interest+=zi; }
     hist.push({m, start:b0, borrowed:br, rate:rp, extra:ex, interest:zi, end:bal});
