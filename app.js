@@ -515,13 +515,16 @@ function renderHome(){
   const inSum=mItems.filter(x=>x.amount>0).reduce((a,x)=>a+x.amount,0), outSum=mItems.filter(x=>x.amount<0).reduce((a,x)=>a+x.amount,0);
   const free=mNow+inSum+outSum, pFree=pNow+sumOf(pItems);
   const pNames=rows.filter(r=>r.account!==MAIN).map(r=>r.account).join(' + ');
-  let low={v:mNow,d:null}, r0=mNow; mItems.forEach(x=>{ r0+=x.amount; if(r0<low.v-0.004) low={v:r0,d:x.date}; });
+  // Was kann sofort raus, und ab wann der Rest? (tiefster Stand ab heute)
+  let low={v:mNow,d:null}, r0=mNow, lastBelow=mNow<free-0.004?-1:null;
+  mItems.forEach((x,i)=>{ r0+=x.amount; if(r0<low.v-0.004) low={v:r0,d:x.date}; if(r0<free-0.004) lastBelow=i; });
+  const after = lastBelow!==null && mItems[lastBelow+1] ? mItems[lastBelow+1].date : null;
   let html = BALS.length ? `<div class="card hero" id="h-hero">
       <div class="lbl">${split?`${esc(MAIN)} · frei bis ${pd.name?esc(pd.name)+' ':''}${dDE(pd.date).slice(0,6)}`:lbl}</div>
       <div class="amt ${free>=0?'':'neg'}">${fmt(free)}</div>
       <div class="per"><span class="pill">${free<0?'fehlt bis dahin':split?'für Schulden und Extras':`${fmt(free/days)} pro Tag`}</span><span class="days">noch ${days} Tage</span></div>
       <div class="split"><div><small>${split?'Jetzt drauf':'Auf Konten'}</small><b>${fmt(mNow)}</b></div><div><small>Kommt rein</small><b class="pos">+${fmt(inSum)}</b></div><div><small>Geht raus</small><b>${outSum?'−'+fmt(-outSum):fmt(0)}</b></div></div>
-      ${split && low.d && low.v<free-0.004 ? `<div class="lowline">Sofort überweisbar höchstens ${fmt(Math.max(0,low.v))}, tiefster Stand am ${dDE(low.d).slice(0,6)}</div>`:''}
+      ${split && low.v<free-0.004 ? `<div class="lowline">Jetzt überweisbar höchstens <b>${fmt(Math.max(0,low.v))}</b>${after?`, der Rest (${fmt(free-Math.max(0,low.v))}) erst ab ${dDE(after).slice(0,6)}`:''}${low.d?` · tiefster Stand am ${dDE(low.d).slice(0,6)}`:''}</div>`:''}
       ${items.length?'<button class="hlink" id="h-items">Alle Buchungen bis dahin ›</button>':''}
     </div>
     ${split?`<div class="card mine"><div class="h"><span><small>Für dich · ${esc(pNames)}</small><b class="${pFree<0?'neg':''}">${fmt(pFree)}</b></span><span class="pill2">${pFree>=0?fmt(pFree/days)+' pro Tag':'im Minus'}</span></div>${pItems.length?`<div class="sub" style="font-size:12.5px;margin-top:4px">jetzt ${fmt(pNow)}, bis dahin ${sumOf(pItems)>=0?'+':'−'}${fmt(Math.abs(sumOf(pItems)))}</div>`:''}</div>`:''}`
