@@ -254,25 +254,52 @@ function save(){
 
 /* ---------- Verlauf ---------- */
 $('#search').addEventListener('input',renderList);
+let LMODE='all';
+document.querySelectorAll('#lseg button').forEach(b=>b.onclick=()=>{ LMODE=b.dataset.l; document.querySelectorAll('#lseg button').forEach(x=>x.classList.toggle('on',x===b)); renderList(); });
+// alle vergangenen Bewegungen je Konto, mit Kontostand danach
+function pastLedger(){
+  const t=today(), ev=[];
+  EXP.forEach(e=>{ if(e.date<=t) ev.push({k:'out', e, date:e.date, u:e.updatedAt||0, d:[[accOf(e,'out'),-e.amount]]}); });
+  INC.forEach(e=>{ if(e.date<=t) ev.push({k:'in', e, date:e.date, u:e.updatedAt||0, d:[[accOf(e,'in'),e.amount]]}); });
+  TRS.forEach(e=>{ if(e.date<=t) ev.push({k:'tr', e, date:e.date, u:e.updatedAt||0, d:[[e.from,-e.amount],[e.to,e.amount]]}); });
+  TRADES.forEach(x=>{ if(x.type!=='comm' && x.buyAccount && x.buyDate && x.buyDate<=t) ev.push({k:'trade', e:x, date:x.buyDate, u:x.updatedAt||0, d:[[x.buyAccount,-((+x.buyPrice||0)+(+x.buyCosts||0))]]});
+    if(x.sellAccount && x.sellDate && x.sellDate<=t) ev.push({k:'trade', e:x, date:x.sellDate, u:x.updatedAt||0, d:[[x.sellAccount,tradeCashIn(x)]]}); });
+  const starts=[...FIX,...FIXIN].map(f=>f.start).concat(DEBTS.map(d=>d.rateStart||d.start)).filter(Boolean).sort();
+  const from = starts.length ? addDays(starts[0]+'-01',-1) : addDays(t,-62);
+  fixedBookings(from, t).forEach(x=>ev.push({k:'fix', e:x, date:x.date, u:-1, d:[[x.acc||'',x.amount]]}));
+  ev.sort((a,b)=>a.date.localeCompare(b.date)||a.u-b.u);
+  // Stand danach: vom eingetragenen Kontostand aus vorwärts und rückwärts rechnen
+  BALS.forEach(b=>{ const acc=b.account, d0=b.date, u0=b.updatedAt||0;
+    const mine=ev.filter(x=>x.d.some(([a])=>a===acc)), delta=x=>x.d.filter(([a])=>a===acc).reduce((s,[,v])=>s+v,0);
+    const isAfter=x=>x.date>d0 || (x.date===d0 && x.k!=='fix' && x.u>u0);
+    let run=+b.amount||0; mine.filter(isAfter).forEach(x=>{ run+=delta(x); (x.after=x.after||{})[acc]=run; });
+    run=+b.amount||0; mine.filter(x=>!isAfter(x)).reverse().forEach(x=>{ (x.after=x.after||{})[acc]=run; run-=delta(x); });
+  });
+  return ev.reverse();
+}
 function renderList(){
   const q = $('#search').value.trim().toLowerCase();
-  const all = [...EXP.map(e=>({...e,_t:'out'})), ...INC.map(e=>({...e,_t:'in'})), ...TRS.map(e=>({...e,_t:'tr'}))]
-    .sort((a,b)=>String(b.date).localeCompare(String(a.date))||(b.updatedAt||0)-(a.updatedAt||0));
-  const rows = all.filter(e=>!q || [(e.note||''),(e.sub||''),(e.source||''),(e.account||''),(e.from||''),(e.to||''),e._t==='in'?'einnahme':e._t==='tr'?'umbuchung':(CAT[e.cat]?.name||'')].join(' ').toLowerCase().includes(q));
-  if(!rows.length){ $('#list').innerHTML = `<div class="empty">${all.length?'Nichts gefunden.':'Noch nichts erfasst.'}</div>`; return; }
+  const all = pastLedger().filter(x=> LMODE==='all' ? true : LMODE==='fix' ? x.k==='fix' : x.k!=='fix');
+  const txt = x => { const e=x.e; return x.k==='fix' ? [e.name, e.acc, 'fix'] : x.k==='trade' ? [e.item, 'handel'] : [(e.note||''),(e.sub||''),(e.source||''),(e.account||''),(e.from||''),(e.to||''),x.k==='in'?'einnahme':x.k==='tr'?'umbuchung':(CAT[e.cat]?.name||'')]; };
+  const rows = all.filter(x=>!q || txt(x).join(' ').toLowerCase().includes(q));
+  if(!rows.length){ $('#list').innerHTML = `<div class="empty">${all.length?'Nichts gefunden.':LMODE==='fix'?'Noch keine festen Buchungen mit Tag fällig gewesen.':'Noch nichts erfasst.'}</div>`; return; }
+  const aft = (x, acc) => x.after && x.after[acc]!=null ? ` · danach ${fmt(x.after[acc])}` : '';
   let html='', cur=null, chunk=[];
-  const line = e => e._t==='in'
-    ? `<div class="item" data-id="${esc(e.id)}" data-t="in">${ico('in','#10b981')}<div class="t"><b>${esc(e.note||e.source||'Einnahme')}</b><span>Einnahme · ${esc(e.source||'')} · ${esc(accOf(e,'in'))}</span></div><div class="a pos">+${fmt(e.amount)}</div></div>`
-    : e._t==='tr'
-    ? `<div class="item" data-id="${esc(e.id)}" data-t="tr">${ico('tr','#64748b')}<div class="t"><b>${esc(e.note||'Umbuchung')}</b><span>${esc(e.from)} → ${esc(e.to)}</span></div><div class="a muted">${fmt(e.amount)}</div></div>`
-    : `<div class="item" data-id="${esc(e.id)}" data-t="out">${ico(e.cat)}<div class="t"><b>${esc(e.note||e.sub||CAT[e.cat]?.name)}</b><span>${esc(CAT[e.cat]?.name||e.cat)}${e.sub?' · '+esc(e.sub):''} · ${esc(accOf(e,'out'))}</span></div><div class="a">${fmt(e.amount)}</div></div>`;
-  const flush=()=>{ if(!cur) return; const sum=chunk.reduce((a,e)=>a+(e._t==='out'?e.amount:0),0);
+  const line = x => { const e=x.e;
+    if(x.k==='fix'){ const pos=e.amount>0; return `<div class="item" data-k="fix" data-id="${esc(e.fid||e.did||'')}" data-kind="${e.did?'debt':esc(e.kind||'expense')}">${e.did?ico('schulden'):pos?ico('in','#10b981'):ico(e.cat)}<div class="t"><b>${esc(e.name)}</b><span>${e.did?'Rate':'Fix'} · ${esc(e.acc||'ohne Konto')}${aft(x,e.acc)}</span></div><div class="a ${pos?'pos':''}">${pos?'+':''}${fmt(Math.abs(e.amount))}</div></div>`; }
+    if(x.k==='trade'){ const v=x.d[0][1]; return `<div class="item" data-k="trade" data-id="${esc(e.id)}">${ico('trade',v>=0?'#10b981':'#64748b')}<div class="t"><b>${esc(e.item||'Handel')}</b><span>${v>=0?'Verkauf':'Ankauf'} · ${esc(x.d[0][0])}${aft(x,x.d[0][0])}</span></div><div class="a ${v>=0?'pos':''}">${v>=0?'+':''}${fmt(Math.abs(v))}</div></div>`; }
+    if(x.k==='in') return `<div class="item" data-id="${esc(e.id)}" data-k="in">${ico('in','#10b981')}<div class="t"><b>${esc(e.note||e.source||'Einnahme')}</b><span>Einnahme · ${esc(accOf(e,'in'))}${aft(x,accOf(e,'in'))}</span></div><div class="a pos">+${fmt(e.amount)}</div></div>`;
+    if(x.k==='tr') return `<div class="item" data-id="${esc(e.id)}" data-k="tr">${ico('tr','#64748b')}<div class="t"><b>${esc(e.note||'Umbuchung')}</b><span>${esc(e.from)} → ${esc(e.to)}${aft(x,e.from)}</span></div><div class="a muted">${fmt(e.amount)}</div></div>`;
+    return `<div class="item" data-id="${esc(e.id)}" data-k="out">${ico(e.cat)}<div class="t"><b>${esc(e.note||e.sub||CAT[e.cat]?.name)}</b><span>${esc(CAT[e.cat]?.name||e.cat)} · ${esc(accOf(e,'out'))}${aft(x,accOf(e,'out'))}</span></div><div class="a">${fmt(e.amount)}</div></div>`; };
+  const flush=()=>{ if(!cur) return; const sum=chunk.reduce((a,x)=>a+(x.k==='out'?x.e.amount:x.k==='fix'&&x.e.amount<0?-x.e.amount:0),0);
     const d=new Date(cur+'T12:00'); const lbl=isNaN(d)?cur:d.toLocaleDateString('de-DE',{weekday:'short',day:'numeric',month:'long'});
     html+=`<div class="day"><span>${lbl}</span><span>${sum?fmt(sum):''}</span></div>`+chunk.map(line).join(''); };
-  rows.slice(0,400).forEach(e=>{ if(e.date!==cur){ flush(); cur=e.date; chunk=[]; } chunk.push(e); });
+  rows.slice(0,400).forEach(x=>{ if(x.date!==cur){ flush(); cur=x.date; chunk=[]; } chunk.push(x); });
   flush();
   $('#list').innerHTML = html;
-  document.querySelectorAll('#list .item').forEach(el=>el.onclick=()=> el.dataset.t==='in' ? editIncome(el.dataset.id) : el.dataset.t==='tr' ? editTransfer(el.dataset.id) : editExpense(el.dataset.id));
+  document.querySelectorAll('#list .item').forEach(el=>el.onclick=()=>{ const k=el.dataset.k, id=el.dataset.id;
+    if(k==='in') editIncome(id); else if(k==='tr') editTransfer(id); else if(k==='out') editExpense(id);
+    else if(k==='trade') editTrade(id); else if(k==='fix' && id) el.dataset.kind==='debt' ? editDebt(id) : editFixed(id, el.dataset.kind==='income'?'income':'expense'); });
 }
 
 function confirmBtn(btn, fn){ btn.onclick=ev=>{ if(btn.dataset.c!=='1'){ btn.dataset.c='1'; btn.textContent='Wirklich löschen?'; return; } fn(); }; }
@@ -402,7 +429,7 @@ function debtRateFor(d,m){
 function debtBookings(m, from, to, account){
   const out=[];
   DEBTS.forEach(d=>{ const a=debtRateFor(d,m); if(!a) return; if(account && (d.account||'')!==account) return;
-    const dt=bookDate(d,m); if(dt>from && (to.inclusive ? dt<=to.date : dt<to.date)) out.push({date:dt,name:'Rate '+d.name,amount:-a,acc:d.account}); });
+    const dt=bookDate(d,m); if(dt>from && (to.inclusive ? dt<=to.date : dt<to.date)) out.push({date:dt,name:'Rate '+d.name,amount:-a,acc:d.account,did:d.id}); });
   return out;
 }
 function fixedBookings(from, to, account){
@@ -412,8 +439,8 @@ function fixedBookings(from, to, account){
     out.push(...debtBookings(m, from, {date:to,inclusive:true}, account));
     [...FIXIN.map(f=>({f,sign:1})), ...FIX.map(f=>({f,sign:-1}))].forEach(({f,sign})=>{
       if(!fixActive(f,m) || !f.day) return;
-      if(account && (f.account||'')!==account) return;
-      const d=bookDate(f,m); if(d>from && d<=to) out.push({date:d,name:f.name,amount:sign*(+f.amount||0)});
+      if(account && accOf(f, sign>0?'in':'out')!==account) return;
+      const d=bookDate(f,m); if(d>from && d<=to) out.push({date:d,name:f.name,amount:sign*(+f.amount||0),acc:accOf(f,sign>0?'in':'out'),fid:f.id,kind:f.kind,cat:f.cat});
     });
   }
   return out;
@@ -436,8 +463,8 @@ function movements(b, to){
 function upcoming(n){
   const t=today(), m0=ym(t), items=[];
   [m0, addM(m0,1)].forEach(m=>{
-    FIXIN.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>=t) items.push({date:d,name:f.name,amount:+f.amount||0,acc:f.account}); } });
-    FIX.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>=t) items.push({date:d,name:f.name,amount:-(+f.amount||0),acc:f.account}); } });
+    FIXIN.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>=t) items.push({date:d,name:f.name,amount:+f.amount||0,acc:accOf(f,'in')}); } });
+    FIX.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>=t) items.push({date:d,name:f.name,amount:-(+f.amount||0),acc:accOf(f,'out')}); } });
     DEBTS.forEach(d=>{ if(d.due && ym(d.due)===m && d.due>=t && SIM[d.id].remaining>0.005) items.push({date:d.due,name:d.name+' (fällig)',amount:-SIM[d.id].remaining}); });
     items.push(...debtBookings(m, addDays(t,-1), {date:'9999-12-31'}));
   });
@@ -454,8 +481,8 @@ function nextPayday(){
 function bookingsBetween(from, to){ // from exklusiv, to exklusiv
   const items=[]; let m=ym(from);
   for(let k=0;k<4 && m<=ym(to);k++,m=addM(m,1)){
-    FIXIN.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>from && d<to) items.push({date:d,name:f.name,amount:+f.amount||0,acc:f.account}); } });
-    FIX.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>from && d<to) items.push({date:d,name:f.name,amount:-(+f.amount||0),acc:f.account}); } });
+    FIXIN.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>from && d<to) items.push({date:d,name:f.name,amount:+f.amount||0,acc:accOf(f,'in')}); } });
+    FIX.forEach(f=>{ if(fixActive(f,m) && f.day){ const d=bookDate(f,m); if(d>from && d<to) items.push({date:d,name:f.name,amount:-(+f.amount||0),acc:accOf(f,'out')}); } });
     items.push(...debtBookings(m, from, {date:to}));
   }
   DEBTS.forEach(d=>{ if(d.due && d.due>from && d.due<to && SIM[d.id].remaining>0.005) items.push({date:d.due,name:d.name+' (fällig)',amount:-SIM[d.id].remaining}); });
@@ -495,7 +522,7 @@ function warnings(){
   DEBTS.forEach(d=>{ if(SIM[d.id].remaining>0.005 && !d.due && !(+d.rate && d.day)) w.push({txt:`${d.name}: kein Fälligkeitsdatum und keine Rate, wird nicht eingeplant`, fn:()=>editDebt(d.id)}); });
   [...FIXIN,...FIX].forEach(f=>{ if(f.active!==false && !f.day && fixActive(f,ym(t))) w.push({txt:`${f.name}: ohne Tag, wird nicht vom Konto abgezogen`, fn:()=>editFixed(f.id,f.kind==='income'?'income':'expense')}); });
   BALS.forEach(b=>{ const n=Math.round((new Date(t+'T12:00')-new Date(b.date+'T12:00'))/864e5); if(n>14) w.push({txt:`${b.account}: seit ${n} Tagen nicht abgeglichen`, fn:()=>editBalance(b.account)}); });
-  BALS.filter(b=>b.date===t).forEach(b=>[...FIX,...FIXIN].forEach(f=>{ if(f.day && (f.account||'')===b.account && fixActive(f,ym(t)) && bookDate(f,ym(t))===t) w.push({txt:`${f.name} ist heute fällig und gilt als schon im Kontostand ${b.account} enthalten`, fn:()=>editFixed(f.id,f.kind==='income'?'income':'expense')}); }));
+  BALS.filter(b=>b.date===t).forEach(b=>[...FIX,...FIXIN].forEach(f=>{ if(f.day && accOf(f,f.kind==='income'?'in':'out')===b.account && fixActive(f,ym(t)) && bookDate(f,ym(t))===t) w.push({txt:`${f.name} ist heute fällig und gilt als schon im Kontostand ${b.account} enthalten`, fn:()=>editFixed(f.id,f.kind==='income'?'income':'expense')}); }));
   return w;
 }
 function renderHome(){
@@ -651,19 +678,19 @@ function editFixed(id, kind){
       <label class="l">Name</label><input type="text" id="f-name" value="${esc(f.name)}" placeholder="${isIn?'z. B. Gehalt Westenergie':'z. B. Miete, Handy, Fitnessstudio'}">
       <div class="row"><div><label class="l">Betrag pro Monat (€)</label><input type="text" id="f-amt" inputmode="decimal" value="${esc(numIn(f.amount))}"></div>
       <div style="flex:0 0 110px"><label class="l">Am Tag</label><input type="number" id="f-day" min="1" max="31" inputmode="numeric" placeholder="z. B. 20" value="${esc(f.day||'')}"></div></div>
-      ${accountField('f-acc', f.account||DEFAULT_ACCOUNTS[0])}
+      ${accountField('fx-acc', f.account||DEFAULT_ACCOUNTS[0])}
       ${isIn?'':`<label class="l">Kategorie</label><select id="f-cat">${CATS.filter(x=>x.id!=='schulden').map(x=>`<option value="${x.id}" ${x.id===cat?'selected':''}>${esc(x.name)}</option>`).join('')}</select>
       ${c&&c.subs.length?`<label class="l">Unterkategorie</label><select id="f-sub">${c.subs.map(s=>`<option ${s===f.sub?'selected':''}>${esc(s)}</option>`).join('')}</select>`:''}`}
       <div class="row"><div><label class="l">Ab Monat</label><input type="month" id="f-start" value="${esc(f.start||'')}"></div><div><label class="l">Bis Monat (optional)</label><input type="month" id="f-end" value="${esc(f.end||'')}"></div></div>
       <button class="btn" id="f-save">Speichern</button>${delRow(!!id)}`;
-    wireAccount('f-acc');
-    const keep=()=>{ f.name=$('#f-name').value; f.amount=$('#f-amt').value; f.day=$('#f-day').value; f.start=$('#f-start').value; f.end=$('#f-end').value; f.account=readAccount('f-acc'); };
+    wireAccount('fx-acc');
+    const keep=()=>{ f.name=$('#f-name').value; f.amount=$('#f-amt').value; f.day=$('#f-day').value; f.start=$('#f-start').value; f.end=$('#f-end').value; f.account=readAccount('fx-acc'); };
     if($('#f-cat')) $('#f-cat').onchange=ev=>{ keep(); cat=ev.target.value; f.sub=CAT[cat].subs[0]||''; draw(); };
     wireSheet('fixed',id);
     $('#f-save').onclick=()=>{ const a=parseAmt($('#f-amt').value), n=$('#f-name').value.trim(); const dy=parseInt($('#f-day').value,10);
       if(!n||!(a>0)) return toast('Name und Betrag angeben');
       if($('#f-day').value && !(dy>=1&&dy<=31)) return toast('Tag zwischen 1 und 31');
-      put('fixed', {...f, name:n, amount:a, cat, sub:$('#f-sub')?$('#f-sub').value:'', start:$('#f-start').value||ym(today()), end:$('#f-end').value||'', active:true, kind, day:dy||'', account:readAccount('f-acc')});
+      put('fixed', {...f, name:n, amount:a, cat, sub:$('#f-sub')?$('#f-sub').value:'', start:$('#f-start').value||ym(today()), end:$('#f-end').value||'', active:true, kind, day:dy||'', account:readAccount('fx-acc')});
       closeSheet(); toast('Gespeichert'); };
   };
   draw(); openSheet();
